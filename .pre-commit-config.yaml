@@ -41,6 +41,6 @@ repos:
     -   id: mypy
         args: []
         additional_dependencies:
-        -   types-requests==2.33.0.20261006
+        -   types-requests==2.33.0.20261030
         -   types-pytz==2026.5.0.20261006
         pass_filenames: false
