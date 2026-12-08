@@ -127,17 +127,13 @@ class LogWrapper:
             str_msg += "\n"
         return str_msg
 
-    # send message to logger
+    # send message to <logdir>/panda.log through the panda.mon.<logger_name> logger.
+    # msg_type is no longer used: it only ever went to the HTTP logger, which is gone. It stays in
+    # the signature because callers pass it positionally, and without it the value would land in
+    # msgLevel and turn their messages into debug ones
     def sendMsg(self, message: str, logger_name: str, msg_type: str, msgLevel: str = "info") -> None:
         try:
-            # get logger
-            tmp_panda_logger = PandaLogger()
-            # lock HTTP handler
-            tmp_panda_logger.lock()
-            tmp_panda_logger.setParams({"Type": msg_type})
-            # get logger
-            tmp_logger = tmp_panda_logger.getHttpLogger(logger_name)
-            # add message
+            tmp_logger = PandaLogger().getHttpLogger(logger_name)
             message = self.mon_token + " " + message
             if msgLevel == "error":
                 tmp_logger.error(message)
@@ -149,6 +145,3 @@ class LogWrapper:
                 tmp_logger.debug(message)
         except Exception:
             pass
-        finally:
-            # release HTTP handler
-            tmp_panda_logger.release()
