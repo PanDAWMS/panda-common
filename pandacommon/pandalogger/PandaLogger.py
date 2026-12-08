@@ -2,7 +2,6 @@ import logging
 import logging.handlers
 import os
 import threading
-from typing import Literal, overload
 
 from . import logger_config
 
@@ -12,32 +11,9 @@ os.environ["TZ"] = "UTC"
 # log rotation
 rotateLog = False
 
-# logger map
-loggerMap: dict[str, logging.Logger] = {}
-loggerMapLock = threading.Lock()
-
-
-# wrapper to avoid duplication of loggers with the same name
-@overload
-def getLoggerWrapper(logger_name: str, checkNew: Literal[False] = False) -> logging.Logger: ...
-
-
-@overload
-def getLoggerWrapper(logger_name: str, checkNew: Literal[True]) -> tuple[logging.Logger, bool]: ...
-
-
-def getLoggerWrapper(logger_name: str, checkNew: bool = False) -> logging.Logger | tuple[logging.Logger, bool]:
-    loggerMapLock.acquire()
-    global loggerMap
-    new_flag = False
-    if logger_name not in loggerMap:
-        loggerMap[logger_name] = logging.getLogger(logger_name)
-        new_flag = True
-    loggerMapLock.release()
-    if checkNew:
-        return loggerMap[logger_name], new_flag
-
-    return loggerMap[logger_name]
+# held while getLogger checks a logger for a handler and adds one, so that two threads asking
+# for the same new logger at once do not both add one
+_handlerLock = threading.Lock()
 
 
 # log level
@@ -46,11 +22,11 @@ if "log_level" in logger_config.daemon:
     if logger_config.daemon["log_level"] in ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"]:
         logLevel = getattr(logging, logger_config.daemon["log_level"])
 # setup logger
-_rootlog = getLoggerWrapper("")
+_rootlog = logging.getLogger("")
 _rootlog.setLevel(logLevel)
-_pandalog = getLoggerWrapper("panda")
+_pandalog = logging.getLogger("panda")
 _pandalog.setLevel(logLevel)
-_weblog = getLoggerWrapper("panda.mon")
+_weblog = logging.getLogger("panda.mon")
 _formatter = logging.Formatter("%(asctime)s %(name)-12s: %(levelname)-8s %(message)s")
 
 # panda.mon writes to <logdir>/panda.log, which filebeat reads, so its line format has to stay
@@ -82,65 +58,68 @@ class PandaLogger:
     """
 
     def getLogger(self, log_name: str, log_level: str | None = None) -> logging.Logger:
-        # every branch below makes a FileHandler of some kind
-        txt_handler: logging.FileHandler
-        log_h, new_log_flag = getLoggerWrapper("panda.log.%s" % log_name, True)
-        if not new_log_flag:
-            return log_h
-        log_h.propagate = False
-        tmp_attr = "rotating_policy"
+        log_h = logging.getLogger("panda.log.%s" % log_name)
+        # A logger that already has a handler was set up by an earlier call. Checking the
+        # logger itself rather than remembering names here also covers a second import of
+        # this module under another name, which would otherwise add a second handler
+        with _handlerLock:
+            if log_h.handlers:
+                return log_h
+            # every branch below makes a FileHandler of some kind
+            txt_handler: logging.FileHandler
+            log_h.propagate = False
+            tmp_attr = "rotating_policy"
 
-        if tmp_attr in logger_config.daemon and logger_config.daemon[tmp_attr] == "time":
-            # interval
-            tmp_attr = "rotating_interval"
-            if tmp_attr in logger_config.daemon:
-                rotating_interval = int(logger_config.daemon[tmp_attr])
-            else:
-                rotating_interval = 24
-            # backup count
-            tmp_attr = "rotating_backup_count"
-            if tmp_attr in logger_config.daemon:
-                backup_count = int(logger_config.daemon[tmp_attr])
-            else:
-                backup_count = 1
-            # handler with timed rotating
-            txt_handler = logging.handlers.TimedRotatingFileHandler(
-                "%s/panda-%s.log" % (logger_config.daemon["logdir"], log_name), when="h", interval=rotating_interval, backupCount=backup_count, utc=True
-            )
-            if new_log_flag and rotateLog:
-                txt_handler.doRollover()
+            if tmp_attr in logger_config.daemon and logger_config.daemon[tmp_attr] == "time":
+                # interval
+                tmp_attr = "rotating_interval"
+                if tmp_attr in logger_config.daemon:
+                    rotating_interval = int(logger_config.daemon[tmp_attr])
+                else:
+                    rotating_interval = 24
+                # backup count
+                tmp_attr = "rotating_backup_count"
+                if tmp_attr in logger_config.daemon:
+                    backup_count = int(logger_config.daemon[tmp_attr])
+                else:
+                    backup_count = 1
+                # handler with timed rotating
+                txt_handler = logging.handlers.TimedRotatingFileHandler(
+                    "%s/panda-%s.log" % (logger_config.daemon["logdir"], log_name), when="h", interval=rotating_interval, backupCount=backup_count, utc=True
+                )
+                if rotateLog:
+                    txt_handler.doRollover()
 
-        elif tmp_attr in logger_config.daemon and logger_config.daemon[tmp_attr] == "size":
-            # max bytes
-            tmp_attr = "rotating_max_size"
-            if tmp_attr in logger_config.daemon:
-                max_size = int(logger_config.daemon[tmp_attr])
+            elif tmp_attr in logger_config.daemon and logger_config.daemon[tmp_attr] == "size":
+                # max bytes
+                tmp_attr = "rotating_max_size"
+                if tmp_attr in logger_config.daemon:
+                    max_size = int(logger_config.daemon[tmp_attr])
+                else:
+                    max_size = 1024
+                max_size *= 1024 * 1024
+                # backup count
+                tmp_attr = "rotating_backup_count"
+                if tmp_attr in logger_config.daemon:
+                    backup_count = int(logger_config.daemon[tmp_attr])
+                else:
+                    backup_count = 1
+                # handler with rotating based on size
+                txt_handler = logging.handlers.RotatingFileHandler(
+                    "%s/panda-%s.log" % (logger_config.daemon["logdir"], log_name), maxBytes=max_size, backupCount=backup_count
+                )
+                if rotateLog:
+                    txt_handler.doRollover()
             else:
-                max_size = 1024
-            max_size *= 1024 * 1024
-            # backup count
-            tmp_attr = "rotating_backup_count"
-            if tmp_attr in logger_config.daemon:
-                backup_count = int(logger_config.daemon[tmp_attr])
-            else:
-                backup_count = 1
-            # handler with rotating based on size
-            txt_handler = logging.handlers.RotatingFileHandler(
-                "%s/panda-%s.log" % (logger_config.daemon["logdir"], log_name), maxBytes=max_size, backupCount=backup_count
-            )
-            if new_log_flag and rotateLog:
-                txt_handler.doRollover()
-        else:
-            txt_handler = logging.FileHandler("%s/panda-%s.log" % (logger_config.daemon["logdir"], log_name), encoding="utf-8")
-        if log_level is not None and log_level in ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"]:
-            level = getattr(logging, log_level)
-            if new_log_flag:
+                txt_handler = logging.FileHandler("%s/panda-%s.log" % (logger_config.daemon["logdir"], log_name), encoding="utf-8")
+            if log_level is not None and log_level in ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"]:
+                level = getattr(logging, log_level)
                 log_h.setLevel(level)
-        else:
-            level = logging.DEBUG
-        txt_handler.setLevel(level)
-        txt_handler.setFormatter(_formatter)
-        log_h.addHandler(txt_handler)
+            else:
+                level = logging.DEBUG
+            txt_handler.setLevel(level)
+            txt_handler.setFormatter(_formatter)
+            log_h.addHandler(txt_handler)
         return log_h
 
     # The records used to go to an HTTP logger as well; that is gone, and they now go only to
@@ -148,7 +127,7 @@ class PandaLogger:
     def getHttpLogger(self, log_name: str | None = None) -> logging.Logger:
         if log_name is None:
             return _weblog
-        return getLoggerWrapper("%s.%s" % (_weblog.name, log_name))
+        return _weblog.getChild(log_name)
 
     # rollover
     @staticmethod
