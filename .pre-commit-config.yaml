@@ -43,5 +43,5 @@ repos:
         args: []
         additional_dependencies:
         -   types-requests==2.33.0.20261030
-        -   types-pytz==2026.6.0.20261122
+        -   types-pytz==2026.6.0.20261202
         pass_filenames: false
